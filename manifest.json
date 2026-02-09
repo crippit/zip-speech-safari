@@ -2,7 +2,7 @@
     "manifest_version": 3,
     "name": "Zip Speech",
     "version": "1.0",
-    "description": "Giving a voice to those without, in Google Meet.",
+    "description": "Give a voice to the voiceless in Google Meet.",
     "icons": {
         "128": "icon.png"
     },
@@ -13,19 +13,11 @@
         "https://translate.google.com/*"
     ],
     "background": {
-        "service_worker": "background.js"
+        "scripts": [
+            "background.js"
+        ]
     },
     "content_scripts": [
-        {
-            "matches": [
-                "https://meet.google.com/*"
-            ],
-            "js": [
-                "content-bridge.js",
-                "injector.js"
-            ],
-            "world": "ISOLATED"
-        },
         {
             "matches": [
                 "https://meet.google.com/*"
@@ -34,6 +26,17 @@
                 "content-main.js"
             ],
             "world": "MAIN",
+            "run_at": "document_start"
+        },
+        {
+            "matches": [
+                "https://meet.google.com/*"
+            ],
+            "js": [
+                "content-bridge.js",
+                "injector.js"
+            ],
+            "world": "ISOLATED",
             "run_at": "document_start"
         }
     ],

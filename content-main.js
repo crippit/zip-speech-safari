@@ -1,65 +1,103 @@
 // content-main.js
-
 (function () {
-    console.log("Meet Voice: Audio Engine Ready (v2)");
+    // 1. Setup Audio Context & State
+    let audioContext = null;
+    let mixedDestination = null;
+    let micSource = null;
 
-    const audioCtx = new AudioContext();
-    const virtualDest = audioCtx.createMediaStreamDestination();
-    const originalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-
-    // --- 1. Microphone Hijack ---
-    navigator.mediaDevices.getUserMedia = async function (constraints) {
-        const realStream = await originalGetUserMedia(constraints);
-        if (constraints.audio) {
-            const micSource = audioCtx.createMediaStreamSource(realStream);
-            micSource.connect(virtualDest);
-            const mixedStream = new MediaStream([
-                ...virtualDest.stream.getAudioTracks(),
-                ...realStream.getVideoTracks()
-            ]);
-            return mixedStream;
+    const getAudioContext = () => {
+        if (!audioContext) {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            audioContext = new AudioContextClass();
         }
-        return realStream;
+        return audioContext;
     };
 
-    // --- 2. Message Listener ---
-    window.addEventListener("message", async (event) => {
-        if (event.source !== window) return;
+    // 2. Intercept Microphone Requests
+    const OriginalGetUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 
-        if (event.data.type === "TTS_PLAY_REQUEST") {
-            const audioData = base64ToArrayBuffer(event.data.base64);
-            playAudio(audioData);
+    navigator.mediaDevices.getUserMedia = async function (constraints) {
+        // Pass through if not requesting audio
+        if (!constraints || !constraints.audio) {
+            return OriginalGetUserMedia(constraints);
         }
-    });
-
-    // --- 3. Audio Player ---
-    async function playAudio(arrayBuffer) {
-        if (audioCtx.state === 'suspended') await audioCtx.resume();
 
         try {
-            const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-            const source = audioCtx.createBufferSource();
+            const rawMicStream = await OriginalGetUserMedia(constraints);
+            const ctx = getAudioContext();
+
+            // Create Mixer
+            mixedDestination = ctx.createMediaStreamDestination();
+            micSource = ctx.createMediaStreamSource(rawMicStream);
+            micSource.connect(mixedDestination);
+
+            // Resume context (fix for Safari audio blocking)
+            if (ctx.state === 'suspended') {
+                await ctx.resume();
+            }
+
+            // Spoof Capabilities (Pass real mic stats to Google Meet)
+            const mixedStream = mixedDestination.stream;
+            const originalTrack = rawMicStream.getAudioTracks()[0];
+            const mixedTrack = mixedStream.getAudioTracks()[0];
+
+            if (originalTrack && mixedTrack) {
+                mixedTrack.getSettings = () => originalTrack.getSettings();
+                if (originalTrack.getCapabilities) {
+                    mixedTrack.getCapabilities = () => originalTrack.getCapabilities();
+                }
+                mixedTrack.applyConstraints = (c) => originalTrack.applyConstraints(c);
+
+                // Keep original track alive so hardware light stays on
+                originalTrack.onended = () => {
+                    // Optional: handle mic disconnect
+                };
+            }
+
+            return mixedStream;
+
+        } catch (err) {
+            console.error("Zip Speech: Mic interception failed, falling back to default.", err);
+            return OriginalGetUserMedia(constraints);
+        }
+    };
+
+    // 3. Listen for TTS Audio from Extension
+    window.addEventListener("message", async (event) => {
+        if (!event.data || event.data.type !== "ZIP_SPEECH_AUDIO_DATA") return;
+
+        const ctx = getAudioContext();
+        if (ctx.state === 'suspended') await ctx.resume();
+
+        const base64Audio = event.data.data;
+        if (!base64Audio) return;
+
+        try {
+            // Decode Base64 to ArrayBuffer
+            const audioString = atob(base64Audio.split(',')[1]);
+            const len = audioString.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = audioString.charCodeAt(i);
+            }
+
+            // Decode Audio Data
+            const audioBuffer = await ctx.decodeAudioData(bytes.buffer);
+            const source = ctx.createBufferSource();
             source.buffer = audioBuffer;
 
-            // Connect to Meet (Virtual Mic)
-            source.connect(virtualDest);
-            // Connect to Speakers (Local feedback)
-            source.connect(audioCtx.destination);
+            // Connect to Meeting (Virtual Mic)
+            if (mixedDestination) {
+                source.connect(mixedDestination);
+            }
 
-            source.start();
-        } catch (e) {
-            console.error("Playback error:", e);
-        }
-    }
+            // Connect to Local Speakers (Monitoring)
+            source.connect(ctx.destination);
 
-    // --- Helper: Convert Base64 to ArrayBuffer ---
-    function base64ToArrayBuffer(base64) {
-        const binaryString = window.atob(base64.split(',')[1]);
-        const len = binaryString.length;
-        const bytes = new Uint8Array(len);
-        for (let i = 0; i < len; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
+            source.start(0);
+
+        } catch (err) {
+            console.error("Zip Speech: TTS Playback Error", err);
         }
-        return bytes.buffer;
-    }
+    });
 })();
